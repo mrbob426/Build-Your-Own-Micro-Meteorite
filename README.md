@@ -1,6 +1,6 @@
 # Build ur own micro-meteorite!
 
-A Pepper's ghost installation by Myra Raj (2026).
+A Pepper's ghost installation.
 
 A grain of space dust falls into the atmosphere, heats, and freezes into one of the classes of micrometeorite. The visitor's breath stands in for the air that cools it. The grain is then cut open, and its class and degree of melting are shown.
 
@@ -20,7 +20,8 @@ Open `index.html` from an **https** address (for example this repository's GitHu
 
 Unmelted (fine-grained, coarse-grained) · Partially melted (scoriaceous) · Cosmic spherules: S-type (porphyritic olivine, barred olivine, cryptocrystalline, glass, CAT), G-type, I-type.
 
-## Science and its limits
+References: 
+
 
 - Classes and their order of peak heating: van Ginneken et al. (2024), *Micrometeorite collections: a review and their current status*, Phil. Trans. R. Soc. A; Genge et al. (2008).
 - I-type sequence (oxidation in air, Ni-rich metal bead settling to the leading face, magnetite rim, gas cavities): Genge et al. (2016, 2017).
