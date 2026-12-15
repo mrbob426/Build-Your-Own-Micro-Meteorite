@@ -134,12 +134,12 @@ const PHASES = [
   { name: 'section', dur: 6.5 },   // the polished section and the class are shown
   { name: 'fade',    dur: 3 }
 ];
-const IDLE_COOL_AFTER = 30;   // seconds without breath before it cools by itself
-/* cooling counts breaths, not seconds: any breath of a third of a second or more cools it about a third,
+const IDLE_COOL_AFTER = 60;   // seconds without breath before it cools by itself (so an empty room keeps looping)
+/* cooling counts breaths, not seconds: only a sustained breath (0.4 s or more) counts; each cools it about a third,
    a long breath cools it a half, so it freezes in 2 to 3 breaths whatever the microphone hears */
-const BREATH_THRESHOLD = .06;  // breath level that counts as breathing
-const BREATH_GAP = .35;        // brief dips shorter than this stay part of the same breath
-const BREATH_MIN = .3;         // shortest breath that counts, in seconds
+const BREATH_THRESHOLD = .2;   // breath level that counts as breathing (clearly above the room)
+const BREATH_GAP = .2;         // brief dips shorter than this stay part of the same breath
+const BREATH_MIN = .4;         // shortest breath that counts, in seconds (a real breath lasts at least half a second)
 const PER_BREATH = .36;        // cooling a counted breath always gives
 const PER_LONG_BREATH = .5;    // most a single long breath can give
 const BREATH_RATE = .5;        // cooling per second while breathing, up to PER_LONG_BREATH
@@ -510,10 +510,13 @@ const breath = {
       for (let i = 1; i < top; i++) if (isFinite(this.bins[i])) { sum += this.bins[i]; n++; }
       const db = n ? sum / n : -140;
       if (this.base == null || this.calibrating < 2.5) { this.calibrating += dt; this.base = this.base == null ? db : lerp(this.base, db, .05); }
-      else { lv = clamp((db - this.base - lerp(24, 6, settings.sensitivity)) / 14, 0, 1); if (lv < .03) this.base = lerp(this.base, db, .002); }
+      else {   // a breath must be well above the room's level; the room level slowly follows quiet moments
+        lv = clamp((db - this.base - lerp(36, 14, settings.sensitivity)) / 14, 0, 1);
+        if (lv < .03) this.base = lerp(this.base, db, .004);
+      }
     }
     if (this.manual) lv = 1;
-    this.level = lerp(this.level, isFinite(lv) ? lv : 0, .3);
+    this.level = lerp(this.level, isFinite(lv) ? lv : 0, 1 - Math.exp(-dt / .05));   // time-based, the same at any frame rate
     $('meter').style.display = settings.meter ? 'block' : 'none';
     if (settings.meter) $('meter').firstChild.style.width = this.level * 100 + '%';
   }
@@ -521,7 +524,7 @@ const breath = {
 
 /* ---------- 10. timeline ---------- */
 const state = { i: 0, t: 0, cool: 0, coolTarget: 0, shown: 0 };
-const exhale = { on: false, length: 0, gap: 0, start: 0 };
+const exhale = { on: false, heard: 0, gap: 0, start: 0 };
 const phaseName = () => PHASES[state.i].name;
 function enterPhase(i) {
   state.i = i % PHASES.length; state.t = 0;
@@ -533,13 +536,14 @@ function advance(dt) {
   state.t += dt;
   if (phaseName() === 'cool') {
     const above = breath.level > BREATH_THRESHOLD;
-    if (above) { if (!exhale.on) { exhale.on = true; exhale.length = 0; exhale.start = state.coolTarget; } exhale.gap = 0; }
+    if (above && !exhale.on) { exhale.on = true; exhale.heard = 0; exhale.gap = 0; exhale.start = state.coolTarget; }
     if (exhale.on) {
-      exhale.length += dt;
-      if (!above && (exhale.gap += dt) > BREATH_GAP) {                       // the breath has ended
+      if (above) { exhale.heard += dt; exhale.gap = 0; }            // only time actually heard counts
+      else if ((exhale.gap += dt) > BREATH_GAP) {                    // the breath has ended
         exhale.on = false;
-        if (exhale.length - exhale.gap >= BREATH_MIN) state.coolTarget = Math.max(state.coolTarget, exhale.start + PER_BREATH);
-      } else state.coolTarget = Math.min(state.coolTarget + dt * BREATH_RATE, exhale.start + PER_LONG_BREATH);
+        if (exhale.heard >= BREATH_MIN) state.coolTarget = Math.max(state.coolTarget, exhale.start + PER_BREATH);
+      }
+      if (above && exhale.heard >= BREATH_MIN) state.coolTarget = Math.min(state.coolTarget + dt * BREATH_RATE, exhale.start + PER_LONG_BREATH);
     }
     if (state.t > IDLE_COOL_AFTER) state.coolTarget += dt * IDLE_COOLING;
     state.coolTarget = Math.min(1, state.coolTarget);
@@ -615,7 +619,7 @@ function loop(now) {
   raf = requestAnimationFrame(loop);
 }
 
-if (params.has('debug')) window.__mm = { state, phase: phaseName, grain: () => grain, isRunning: () => running };
+if (params.has('debug')) window.__mm = { state, exhale, breath, phase: phaseName, grain: () => grain, isRunning: () => running };
 resize();
 })();
 </script>
