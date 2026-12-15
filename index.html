@@ -46,7 +46,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font:15px/1.5 -ap
 </head>
 <body>
 <canvas id="screen" aria-label="A grain of space dust falls into the atmosphere, heats, and freezes into one of the classes of micrometeorite"></canvas>
-<div id="start" role="button" tabindex="0"><div><h1>BUILD UR OWN<br>MICRO-METEORITE!</h1><p>TAP TO BEGIN · THEN BLOW TO COOL</p><p class="ver">v3</p></div></div>
+<div id="start" role="button" tabindex="0"><div><h1>BUILD UR OWN<br>MICRO-METEORITE!</h1><p>TAP TO BEGIN · THEN BLOW TO COOL</p><p class="ver">v4</p></div></div>
 <button id="stop" aria-label="Stop"></button>
 <div id="meter"><i></i></div>
 <div id="note" aria-live="polite"></div>
@@ -61,8 +61,9 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font:15px/1.5 -ap
 <label>Volume <input type="range" data-key="volume" min="0" max="1" step=".05"></label>
 <label>Show breath meter <input type="checkbox" data-key="meter"></label>
 <label>Voice processing on mic <input type="checkbox" data-key="voiceProcessing"></label>
+<div class="row"><button id="learn">Learn my breath</button></div>
 <div class="row"><button id="recalibrate">Recalibrate</button><button id="close">Close</button></div>
-<small>Open: press M, or tap the top-left corner three times. Hold Space or press the screen to stand in for a breath.</small>
+<small>Open: press M, or tap the top-left corner three times. Learn my breath: stay quiet for 3 seconds, then blow steadily for 3 seconds. Hold Space or press the screen to stand in for a breath.</small>
 </div>
 
 <script>
@@ -101,9 +102,10 @@ const SPEED = +(params.get('speed') || 1);
 
 /* ---------- 2. settings (kept on this device) ---------- */
 const settings = { flipX: false, flipY: false, stripTurn: false, stripH: .26, grainSize: .85,
-                   sensitivity: .5, volume: .6, meter: false, voiceProcessing: false };
-try { Object.assign(settings, JSON.parse(localStorage.getItem('buildmm-v3') || '{}')); } catch (e) {}
-const saveSettings = () => { try { localStorage.setItem('buildmm-v3', JSON.stringify(settings)); } catch (e) {} };
+                   sensitivity: .5, volume: .6, meter: false, voiceProcessing: false,
+                   breathMargin: null };   // set by 'Learn my breath': how far above the room a breath must rise, in dB
+try { Object.assign(settings, JSON.parse(localStorage.getItem('buildmm-v4') || '{}')); } catch (e) {}
+const saveSettings = () => { try { localStorage.setItem('buildmm-v4', JSON.stringify(settings)); } catch (e) {} };
 
 /* ---------- 3. science: the classes ----------
    morph : how round the grain ends up (0 keeps its shape, 1 a sphere)
@@ -135,15 +137,15 @@ const PHASES = [
   { name: 'section', dur: 6.5 },   // the polished section and the class are shown
   { name: 'fade',    dur: 3 }
 ];
-/* cooling counts breaths, not seconds: only a sustained breath (0.4 s or more) counts; each cools it about a third,
+/* cooling counts breaths, not seconds: only a steady breath (about half a second or more) counts; each cools it about a third,
    a long breath cools it a half, so it freezes in 2 to 3 breaths whatever the microphone hears */
 const BREATH_THRESHOLD = .2;   // breath level that counts as breathing (clearly above the room)
-const BREATH_GAP = .2;         // brief dips shorter than this stay part of the same breath
-const BREATH_MIN = .4;         // shortest breath that counts, in seconds (a real breath lasts at least half a second)
+const BREATH_GAP = .15;        // brief dips shorter than this stay part of the same breath
+const BREATH_MIN = .45;        // shortest breath that counts, in seconds (longer than a syllable)
 const PER_BREATH = .36;        // cooling a counted breath always gives
 const PER_LONG_BREATH = .5;    // most a single long breath can give
 const BREATH_RATE = .5;        // cooling per second while breathing, up to PER_LONG_BREATH
-const BREATH_STEADY = .8;      // a breath is steady: sound present at least this share of the time (speech, taps and beeps are choppy)
+const BREATH_STEADY = .85;     // a breath is steady: sound present at least this share of the time (speech, taps and beeps are choppy)
 
 /* ---------- 4. look: palettes and dithering ---------- */
 const PAL = {
@@ -488,7 +490,7 @@ const sound = {
 
 /* ---------- 9. breath: low-frequency rush from the microphone, against a calibrated room level ---------- */
 const breath = {
-  level: 0, manual: false, stream: null, analyser: null, bins: null, base: null, calibrating: 0,
+  level: 0, manual: false, stream: null, analyser: null, bins: null, base: null, calibrating: 0, db: -140, learning: null,
   async start() {
     try {
       if (this.stream) this.stream.getTracks().forEach(t => t.stop());
@@ -500,6 +502,7 @@ const breath = {
     } catch (e) { this.analyser = null; note('No microphone: press the screen to breathe.', 5); }
   },
   recalibrate() { this.base = null; this.calibrating = 0; },
+  margin() { return settings.breathMargin != null ? settings.breathMargin : lerp(24, 6, settings.sensitivity); },
   stop() { if (this.stream) this.stream.getTracks().forEach(t => t.stop()); this.stream = null; this.analyser = null; this.level = 0; this.manual = false; },
   update(dt) {
     let lv = 0;
@@ -509,9 +512,10 @@ const breath = {
       let sum = 0, n = 0;
       for (let i = 1; i < top; i++) if (isFinite(this.bins[i])) { sum += this.bins[i]; n++; }
       const db = n ? sum / n : -140;
+      this.db = db; if (this.learning) this.learning.push(db);
       if (this.base == null || this.calibrating < 2.5) { this.calibrating += dt; this.base = Math.max(-100, this.base == null ? db : lerp(this.base, db, .05)); }
       else {   // a breath must rise well above the room's level
-        lv = clamp((db - this.base - lerp(36, 14, settings.sensitivity)) / 14, 0, 1);
+        lv = clamp((db - this.base - this.margin()) / 10, 0, 1);
         // the room level keeps re-adjusting: quickly in quiet, slowly in steady noise, so a fan, a hum or the
         // iPad raising its mic gain is absorbed within seconds, while a breath (which rises and falls) still counts
         this.base = Math.max(-100, lerp(this.base, db, 1 - Math.exp(-dt / (lv < .03 ? 2 : 8))));
@@ -591,10 +595,26 @@ function toggleMenu() {
   menu.classList.toggle('on');
 }
 for (const el of menuInputs) el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
-  const k = el.dataset.key; settings[k] = el.type === 'checkbox' ? el.checked : +el.value; saveSettings();
+  const k = el.dataset.key; settings[k] = el.type === 'checkbox' ? el.checked : +el.value;
+  if (k === 'sensitivity') settings.breathMargin = null;   // moving the slider replaces a learned breath
+  saveSettings();
   if (k === 'voiceProcessing' && running) breath.start();
 });
 $('recalibrate').addEventListener('click', () => { breath.recalibrate(); note('Recalibrating…', 3); });
+
+/* learn my breath: 3 s of quiet, then 3 s of steady blowing; the threshold sits a little under halfway between */
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const percentile = (a, p) => { const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(p * b.length))]; };
+$('learn').addEventListener('click', async () => {
+  if (!running || !breath.analyser) { note('Tap Begin and allow the microphone first.', 4); return; }
+  menu.classList.remove('on');
+  note('Stay quiet…', 4); breath.learning = []; await wait(3000); const quiet = percentile(breath.learning, .5);
+  note('Now blow steadily toward the screen…', 4); breath.learning = []; await wait(500); breath.learning = []; await wait(2500);
+  const blow = percentile(breath.learning, .6); breath.learning = null;
+  if (!(blow - quiet > 4)) { note('I could not hear the blow. Move closer to the microphone and try again.', 6); return; }
+  settings.breathMargin = clamp((blow - quiet) * .4, 3, 30); saveSettings(); breath.recalibrate();
+  note('Got it. Your breath is set.', 4);
+});
 $('close').addEventListener('click', () => menu.classList.remove('on'));
 
 addEventListener('keydown', e => { if (e.key === 'm' || e.key === 'M') { toggleMenu(); return; } if (e.code === 'Space') { e.preventDefault(); breath.manual = true; } });
