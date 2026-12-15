@@ -46,7 +46,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font:15px/1.5 -ap
 </head>
 <body>
 <canvas id="screen" aria-label="A grain of space dust falls into the atmosphere, heats, and freezes into one of the classes of micrometeorite"></canvas>
-<div id="start" role="button" tabindex="0"><div><h1>BUILD UR OWN<br>MICRO-METEORITE!</h1><p>TAP TO BEGIN · THEN BLOW TO COOL</p><p class="ver">v4</p></div></div>
+<div id="start" role="button" tabindex="0"><div><h1>BUILD UR OWN<br>MICRO-METEORITE!</h1><p>TAP TO BEGIN · THEN BLOW TO COOL</p><p class="ver">v5</p></div></div>
 <button id="stop" aria-label="Stop"></button>
 <div id="meter"><i></i></div>
 <div id="note" aria-live="polite"></div>
@@ -137,11 +137,11 @@ const PHASES = [
   { name: 'section', dur: 6.5 },   // the polished section and the class are shown
   { name: 'fade',    dur: 3 }
 ];
-/* cooling counts breaths, not seconds: only a steady breath (about half a second or more) counts; each cools it about a third,
+/* cooling counts breaths, not seconds: only a steady breath counts (a short puff is enough); each cools it about a third,
    a long breath cools it a half, so it freezes in 2 to 3 breaths whatever the microphone hears */
 const BREATH_THRESHOLD = .2;   // breath level that counts as breathing (clearly above the room)
 const BREATH_GAP = .15;        // brief dips shorter than this stay part of the same breath
-const BREATH_MIN = .45;        // shortest breath that counts, in seconds (longer than a syllable)
+const BREATH_MIN = .2;         // shortest breath that counts, in seconds: a short puff is enough
 const PER_BREATH = .36;        // cooling a counted breath always gives
 const PER_LONG_BREATH = .5;    // most a single long breath can give
 const BREATH_RATE = .5;        // cooling per second while breathing, up to PER_LONG_BREATH
@@ -488,7 +488,7 @@ const sound = {
   reveal() { if (this.ac) [523, 659, 784, 1047].forEach((f, i) => this.blip(f, i * .11, .25, .04)); }
 };
 
-/* ---------- 9. breath: low-frequency rush from the microphone, against a calibrated room level ---------- */
+/* ---------- 9. breath: the whoosh of a breath on the microphone, against a room level that keeps re-adjusting ---------- */
 const breath = {
   level: 0, manual: false, stream: null, analyser: null, bins: null, base: null, calibrating: 0, db: -140, learning: null,
   async start() {
@@ -508,9 +508,10 @@ const breath = {
     let lv = 0;
     if (this.analyser) {
       this.analyser.getFloatFrequencyData(this.bins);
-      const top = Math.max(2, Math.round(600 / (sound.ac.sampleRate / this.analyser.fftSize)));   // below about 600 Hz
+      const hz = sound.ac.sampleRate / this.analyser.fftSize;                                     // a breath's whoosh: about 150 Hz to 5 kHz
+      const lo = Math.max(1, Math.round(150 / hz)), hi = Math.min(this.bins.length - 1, Math.round(5000 / hz));
       let sum = 0, n = 0;
-      for (let i = 1; i < top; i++) if (isFinite(this.bins[i])) { sum += this.bins[i]; n++; }
+      for (let i = lo; i <= hi; i++) if (isFinite(this.bins[i])) { sum += this.bins[i]; n++; }
       const db = n ? sum / n : -140;
       this.db = db; if (this.learning) this.learning.push(db);
       if (this.base == null || this.calibrating < 2.5) { this.calibrating += dt; this.base = Math.max(-100, this.base == null ? db : lerp(this.base, db, .05)); }
@@ -524,7 +525,7 @@ const breath = {
     if (this.manual) lv = 1;
     this.level = lerp(this.level, isFinite(lv) ? lv : 0, 1 - Math.exp(-dt / .05));   // time-based, the same at any frame rate
     $('meter').style.display = settings.meter ? 'block' : 'none';
-    if (settings.meter) $('meter').firstChild.style.width = this.level * 100 + '%';
+    if (settings.meter) { $('meter').firstChild.style.width = this.level * 100 + '%'; $('meter').style.outline = sound.ac && sound.ac.state !== 'running' ? '2px solid #ff4040' : 'none'; }
   }
 };
 
@@ -568,13 +569,14 @@ let noteTimer = 0;
 function note(text, seconds) { $('note').textContent = text; noteTimer = seconds; }
 
 let running = false, raf = 0;
-async function begin() {
+function begin() {
   if (running) return; running = true;
+  // iPad/iPhone: audio may only be started inside the tap itself, so start it first, before anything waits
+  if (!sound.ac) sound.init();
+  if (sound.ac && sound.ac.state !== 'running') sound.ac.resume();
   $('start').style.display = 'none'; $('stop').style.display = 'block';
   try { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el); } catch (e) {}
-  try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {}
-  if (!sound.ac) sound.init();
-  if (sound.ac && sound.ac.state === 'suspended') sound.ac.resume();
+  try { navigator.wakeLock?.request('screen').catch(() => {}); } catch (e) {}
   breath.start();
   enterPhase(0); last = performance.now(); raf = requestAnimationFrame(loop);
 }
@@ -606,6 +608,7 @@ $('recalibrate').addEventListener('click', () => { breath.recalibrate(); note('R
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const percentile = (a, p) => { const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(p * b.length))]; };
 $('learn').addEventListener('click', async () => {
+  if (sound.ac && sound.ac.state !== 'running') sound.ac.resume();
   if (!running || !breath.analyser) { note('Tap Begin and allow the microphone first.', 4); return; }
   menu.classList.remove('on');
   note('Stay quiet…', 4); breath.learning = []; await wait(3000); const quiet = percentile(breath.learning, .5);
@@ -622,6 +625,7 @@ addEventListener('keyup', e => { if (e.code === 'Space') breath.manual = false; 
 let cornerTaps = [];
 screen.addEventListener('pointerdown', e => {
   if (!running) return;
+  if (sound.ac && sound.ac.state !== 'running') sound.ac.resume();
   if (e.clientX < 90 && e.clientY < 90) {
     const now = performance.now(); cornerTaps = cornerTaps.filter(t => now - t < 1500); cornerTaps.push(now);
     if (cornerTaps.length >= 3) { cornerTaps = []; toggleMenu(); }
